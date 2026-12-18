@@ -61,13 +61,19 @@ input bool   InpPDSkipSunday           = true;   // S-2: PDH/PDL skip a short Su
 input group "=== Display ==="
 input bool   InpShowH4POI             = true;
 input bool   InpShowDeadH4POI         = true;   // false: INVALIDATED / EXPIRED POI 不上图
-input bool   InpShowTradingRange      = true;
-input bool   InpShowLiquidity         = true;
+// v2.59: core-only default (was true)
+input bool   InpShowTradingRange      = false;
+// v2.59: core-only default (was true)
+input bool   InpShowLiquidity         = false;
 input int    InpLiqMaxLines            = 10;   // per side; keeps the chart readable
-input bool   InpShowPD                 = true;   // BRI-09: previous day high / low
-input bool   InpShowPW                 = true;   // BRI-09: previous week high / low
-input bool   InpShowPM                 = true;   // BRI-09: previous month high / low
-input bool   InpShowLiqEvents          = true;   // SWEEP / BROKEN labels
+// v2.59 default off: PeriodLevels draws these
+input bool   InpShowPD                 = false;
+// v2.59 default off: PeriodLevels draws these
+input bool   InpShowPW                 = false;
+// v2.59 default off: PeriodLevels draws these
+input bool   InpShowPM                 = false;
+// v2.59: core-only default (was true)
+input bool   InpShowLiqEvents          = false;
 input int    InpLiqSweepDays           = 5;      // days of SWEEP / BROKEN labels kept on chart
 input bool   InpShowM5Blocks          = true;
 input bool   InpShowCounterDirBlocks  = false;  // CONF-06 breaker material

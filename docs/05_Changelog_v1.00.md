@@ -2331,6 +2331,10 @@ PD 开关    （用户 2026-12-18 追加）InpShowPDH / PDL / PWH / PWL / PMH / 
           更早的线（对象 TT_PLH「PH」，标签「PDL -1」「PDL -2」= 当前 PDL 之前 1、2 天的；按用户要求不带日期）从打出该点的 K 线画到它生效后第一次 BROKEN
           （LiqJudgeBar：越过后不在 InpLiqSweepReclaimBars 内收回；SWEEP 不结束）；M5 窗口之前用 H4 收盘越过余量代替。
           只供画图，不进日志、不报警、不被任何引擎读取。HMI_ObjectManager.mqh：PLShown、LiqEventShown、PLHistEnd、PLHistPair、OM_SyncPLHistory
+只留核心  （用户 2026-12-18）HMI 默认只画核心：H4 方向、H4 POI、M5 块、ARMED、CISD / MSS / BPR / PA、面板。以下显示默认改为 false：
+          InpShowTradingRange（H4 区间线，只被画图读取）、InpShowLiquidity（BSL / SSL）、InpShowLiqEvents（SWEEP / BROKEN 标签）、
+          InpShowPD / PW / PM（改由独立指标 PeriodLevels 画）、InpShowKillZones。只是默认不画：区间、流动性与 PD 判断、HMI-LIQ 日志照常；
+          改回 true 即恢复。这些输入的说明移到上一行，对话框显示变量名
 改动      HMI_ObjectManager.mqh：M5DaysKeepFrom；M5 块与 BPR 区隐藏时删除对象（不是跳过，避免残留，同 InpShowDeadH4POI）；BPR 右端
           HMI_BPREngine.mqh / HMI_Defs.mqh：BPRZone.left_after_touch / retouch_time，只供画图读取；状态、失效规则不变
           版本 2.58 → 2.59（HMI_VERSION、#property version）

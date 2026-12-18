@@ -20,7 +20,8 @@
 #define MAX_KZ_INST  64      // >= KZ_COUNT x (InpKZDays + 2); KZInit warns past that
 
 input group "=== Kill zone: general ==="
-input bool   InpShowKillZones   = true;
+// v2.59: core-only default (was true)
+input bool   InpShowKillZones   = false;
 // v2.59: today (the server day of the newest M5 bar) plus this many earlier
 // trading days; 0 = today only. Every window drawn is counted in full.
 // (No comment on the input line itself: the MT5 dialog then shows the name.)
