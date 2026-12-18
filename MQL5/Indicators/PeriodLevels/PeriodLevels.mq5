@@ -11,7 +11,7 @@
 //|  All times are BROKER SERVER TIME (the D1 / W1 / MN1 bars).      |
 //+------------------------------------------------------------------+
 #property copyright "HMI"
-#property version   "1.10"
+#property version   "1.20"
 #property description "PDH / PDL / PWH / PWL / PMH / PML and kill zone (session) high / low lines."
 #property description "Mark only: lines and labels, no signals."
 #property indicator_chart_window
@@ -25,6 +25,14 @@ enum PPLEnd
    END_ON_BREAK          = 0,   // break only
    END_ON_SWEEP_OR_BREAK = 1,   // sweep or break
    END_NEVER             = 2    // never (to the right edge)
+  };
+
+// Where a label goes: at the end of its line, or at the right edge of the
+// chart window (it follows scrolling and zooming).
+enum PPLLabelPos
+  {
+   LABEL_AT_LINE_END = 0,       // at the line end
+   LABEL_RIGHT_EDGE  = 1        // at the right edge of the chart
   };
 
 // No comment on the input lines themselves: the MT5 dialog then shows the
@@ -66,6 +74,9 @@ input int    InpExtendBars      = 12;
 
 input group "=== Labels ==="
 input bool   InpShowLabels      = true;
+// right edge: only for lines still running; a line that has ended (swept /
+// broken) keeps its label at its end
+input PPLLabelPos InpLabelPos   = LABEL_RIGHT_EDGE;
 input string InpFontName        = "Arial";
 input int    InpTextSize        = 7;
 
@@ -99,6 +110,11 @@ input int    InpKZDays          = 0;
 // (a window still forming runs one bar past it)
 input int    InpKZExtendBars    = 24;
 input bool   InpKZShowLabel     = true;
+// right edge: only the newest day's windows; earlier days keep theirs at the line end
+input PPLLabelPos InpKZLabelPos = LABEL_RIGHT_EDGE;
+// fill each window (start to end, high to low) with the zone's fill colour,
+// drawn behind the candles
+input bool   InpKZFill          = true;
 input color  InpKZTextColor     = clrGainsboro;
 input int    InpKZTextSize      = 7;
 
@@ -112,6 +128,7 @@ input int             InpKZ1EndM   = 0;
 input color           InpKZ1Color  = clrKhaki;
 input ENUM_LINE_STYLE InpKZ1Style  = STYLE_DOT;
 input int             InpKZ1Width  = 1;
+input color           InpKZ1Fill   = C'255,246,214';
 
 input group "=== Kill zone 2 ==="
 input bool            InpKZ2On     = true;
@@ -123,6 +140,7 @@ input int             InpKZ2EndM   = 0;
 input color           InpKZ2Color  = clrSkyBlue;
 input ENUM_LINE_STYLE InpKZ2Style  = STYLE_DOT;
 input int             InpKZ2Width  = 1;
+input color           InpKZ2Fill   = C'221,228,250';
 
 input group "=== Kill zone 3 ==="
 input bool            InpKZ3On     = true;
@@ -134,6 +152,7 @@ input int             InpKZ3EndM   = 0;
 input color           InpKZ3Color  = clrLightSalmon;
 input ENUM_LINE_STYLE InpKZ3Style  = STYLE_DOT;
 input int             InpKZ3Width  = 1;
+input color           InpKZ3Fill   = C'252,230,220';
 
 input group "=== Kill zone 4 ==="
 input bool            InpKZ4On     = false;
@@ -145,6 +164,7 @@ input int             InpKZ4EndM   = 0;
 input color           InpKZ4Color  = clrThistle;
 input ENUM_LINE_STYLE InpKZ4Style  = STYLE_DOT;
 input int             InpKZ4Width  = 1;
+input color           InpKZ4Fill   = C'240,230,245';
 
 //--- state -----------------------------------------------------------
 #define PPL_KINDS  6            // 0 PDH 1 PDL 2 PWH 3 PWL 4 PMH 5 PML
@@ -365,6 +385,58 @@ datetime EndTime(const int side, const double px, const datetime from,
    return(redge);
   }
 
+//--- right-edge labels ----------------------------------------------------
+string g_edge[];                // labels kept at the right edge (moved on scroll / zoom)
+int    g_edgen = 0;
+
+// Time of the bar one bar in from the right edge of the chart window (in the
+// future when the chart is shifted).
+datetime RightEdgeTime()
+  {
+   long first = ChartGetInteger(0, CHART_FIRST_VISIBLE_BAR);
+   long width = ChartGetInteger(0, CHART_WIDTH_IN_BARS);
+   long idx   = first - width + 2;
+   int  ps    = PeriodSeconds(_Period);
+   if(idx >= 0)
+     {
+      datetime t = iTime(_Symbol, _Period, (int)idx);
+      if(t > 0) return(t);
+     }
+   datetime t0 = iTime(_Symbol, _Period, 0);
+   if(idx >= 0) return(t0);
+   return(t0 + (datetime)((-idx) * ps));
+  }
+
+void EdgeAdd(const string name)
+  {
+   ArrayResize(g_edge, g_edgen + 1);
+   g_edge[g_edgen++] = name;
+  }
+
+void EdgeDrop(const string pfx)
+  {
+   int k = 0;
+   for(int i = 0; i < g_edgen; i++)
+      if(StringFind(g_edge[i], pfx) != 0) g_edge[k++] = g_edge[i];
+   g_edgen = k;
+   ArrayResize(g_edge, k);
+  }
+
+void EdgeMove()
+  {
+   if(g_edgen == 0) return;
+   datetime t = RightEdgeTime();
+   bool moved = false;
+   for(int i = 0; i < g_edgen; i++)
+     {
+      if(ObjectFind(0, g_edge[i]) < 0) continue;
+      if((datetime)ObjectGetInteger(0, g_edge[i], OBJPROP_TIME, 0) == t) continue;
+      ObjectMove(0, g_edge[i], 0, t, ObjectGetDouble(0, g_edge[i], OBJPROP_PRICE, 0));
+      moved = true;
+     }
+   if(moved) ChartRedraw();
+  }
+
 //--- drawing -----------------------------------------------------------
 void DrawLine(const string name, const datetime t1, const datetime t2, const double px, const int kind)
   {
@@ -384,7 +456,7 @@ void DrawLine(const string name, const datetime t1, const datetime t2, const dou
   }
 
 void DrawLabel(const string name, const datetime t, const double px, const string text,
-               const int kind, const bool above)
+               const int kind, const bool above, const bool right)
   {
    if(!ObjectCreate(0, name, OBJ_TEXT, 0, t, px))
       ObjectMove(0, name, 0, t, px);
@@ -392,7 +464,8 @@ void DrawLabel(const string name, const datetime t, const double px, const strin
    ObjectSetString(0, name, OBJPROP_FONT, InpFontName);
    ObjectSetInteger(0, name, OBJPROP_FONTSIZE, InpTextSize);
    ObjectSetInteger(0, name, OBJPROP_COLOR, KindColor(kind));
-   ObjectSetInteger(0, name, OBJPROP_ANCHOR, above ? ANCHOR_LEFT_LOWER : ANCHOR_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, right ? (above ? ANCHOR_RIGHT_LOWER : ANCHOR_RIGHT_UPPER)
+                                                   : (above ? ANCHOR_LEFT_LOWER  : ANCHOR_LEFT_UPPER));
    ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
    ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
   }
@@ -414,6 +487,7 @@ bool Recompute()
    if(!CollectTf(PERIOD_MN1, InpPMMonths, 4, InpShowPM)) return(false);
 
    ObjectsDeleteAll(0, g_pfx_pl);
+   EdgeDrop(g_pfx_pl);
    if(g_lvn == 0) { ChartRedraw(); return(true); }
 
    datetime oldest = g_lv[0].pfrom;
@@ -452,7 +526,11 @@ bool Recompute()
          if(q < j) { first = false; break; }
          txt += "\x00B7" + LevelText(q);
         }
-      if(first) DrawLabel(base + "_T", t2s[j], g_lv[j].price, txt, g_lv[j].kind, side > 0);
+      if(!first) continue;
+      // a line still running reaches redge; only those go to the right edge
+      bool edge = (InpLabelPos == LABEL_RIGHT_EDGE && t2s[j] >= redge);
+      DrawLabel(base + "_T", edge ? RightEdgeTime() : t2s[j], g_lv[j].price, txt, g_lv[j].kind, side > 0, edge);
+      if(edge) EdgeAdd(base + "_T");
      }
    ChartRedraw();
    return(true);
@@ -469,6 +547,7 @@ int             g_end[KZ_COUNT];
 color           g_clr[KZ_COUNT];
 ENUM_LINE_STYLE g_sty[KZ_COUNT];
 int             g_wid[KZ_COUNT];
+color           g_fill[KZ_COUNT];
 
 
 struct KZWin
@@ -518,7 +597,7 @@ datetime WindowDay(const int z, const datetime anchor) { return(DayOf(WindowEnd(
 //--- kill zone build -----------------------------------------------------
 bool KZRecompute()
   {
-   if(!InpShowKillZones) { ObjectsDeleteAll(0, g_pfx_kz); return(true); }
+   if(!InpShowKillZones) { ObjectsDeleteAll(0, g_pfx_kz); EdgeDrop(g_pfx_kz); return(true); }
    int days = MathMax(0, MathMin(InpKZDays, 30));
    // enough M5 bars for the days asked plus weekends and a wrapped window
    int want = (days + 5) * 288;
@@ -577,18 +656,31 @@ bool KZRecompute()
      }
 
    ObjectsDeleteAll(0, g_pfx_kz);
+   EdgeDrop(g_pfx_kz);
+   datetime today = DayOf(newest);
+   datetime tedge = RightEdgeTime();
+   int      m5s   = PeriodSeconds(PERIOD_M5);
    for(int j = 0; j < wn; j++)
      {
       int z = w[j].zone;
       int ext = (w[j].complete ? MathMax(0, InpKZExtendBars) : 1);
       datetime t2 = w[j].t_to + (datetime)((long)ext * PeriodSeconds(PERIOD_M5));
       string base = g_pfx_kz + IntegerToString(z) + "_" + IntegerToString((long)w[j].anchor);
+      if(InpKZFill)
+        {
+         // the window itself: its first bar to its end (the forming bar for a window still running)
+         datetime fe = w[j].complete ? WindowEnd(z, w[j].anchor) : w[j].t_to + (datetime)m5s;
+         KZDrawBox(base + "_F", w[j].t_from, fe, w[j].hi, w[j].lo, z);
+        }
       KZDrawLine(base + "_H", w[j].t_from, t2, w[j].hi, z);
       KZDrawLine(base + "_L", w[j].t_from, t2, w[j].lo, z);
       if(InpKZShowLabel)
         {
-         KZDrawLabel(base + "_HT", t2, w[j].hi, g_name[z] + " HIGH", true);
-         KZDrawLabel(base + "_LT", t2, w[j].lo, g_name[z] + " LOW",  false);
+         bool edge = (InpKZLabelPos == LABEL_RIGHT_EDGE && WindowDay(z, w[j].anchor) == today);
+         datetime lt = edge ? tedge : t2;
+         KZDrawLabel(base + "_HT", lt, w[j].hi, g_name[z] + " HIGH", true,  edge);
+         KZDrawLabel(base + "_LT", lt, w[j].lo, g_name[z] + " LOW",  false, edge);
+         if(edge) { EdgeAdd(base + "_HT"); EdgeAdd(base + "_LT"); }
         }
      }
    ChartRedraw();
@@ -611,7 +703,24 @@ void KZDrawLine(const string name, const datetime t1, const datetime t2, const d
    ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
   }
 
-void KZDrawLabel(const string name, const datetime t, const double px, const string text, const bool above)
+void KZDrawBox(const string name, const datetime t1, const datetime t2, const double hi,
+               const double lo, const int z)
+  {
+   if(!ObjectCreate(0, name, OBJ_RECTANGLE, 0, t1, hi, t2, lo))
+     {
+      ObjectMove(0, name, 0, t1, hi);
+      ObjectMove(0, name, 1, t2, lo);
+     }
+   ObjectSetInteger(0, name, OBJPROP_COLOR, g_fill[z]);
+   ObjectSetInteger(0, name, OBJPROP_FILL, true);
+   ObjectSetInteger(0, name, OBJPROP_BACK, true);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, 1);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+  }
+
+void KZDrawLabel(const string name, const datetime t, const double px, const string text,
+                 const bool above, const bool right)
   {
    if(!ObjectCreate(0, name, OBJ_TEXT, 0, t, px))
       ObjectMove(0, name, 0, t, px);
@@ -619,13 +728,15 @@ void KZDrawLabel(const string name, const datetime t, const double px, const str
    ObjectSetString(0, name, OBJPROP_FONT, InpFontName);
    ObjectSetInteger(0, name, OBJPROP_FONTSIZE, InpKZTextSize);
    ObjectSetInteger(0, name, OBJPROP_COLOR, InpKZTextColor);
-   ObjectSetInteger(0, name, OBJPROP_ANCHOR, above ? ANCHOR_LEFT_LOWER : ANCHOR_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, right ? (above ? ANCHOR_RIGHT_LOWER : ANCHOR_RIGHT_UPPER)
+                                                   : (above ? ANCHOR_LEFT_LOWER  : ANCHOR_LEFT_UPPER));
    ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
    ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
   }
 
 void SetZone(const int z, const bool on, const string nm, const int sh, const int sm,
-             const int eh, const int em, const color c, const ENUM_LINE_STYLE st, const int wd)
+             const int eh, const int em, const color c, const ENUM_LINE_STYLE st, const int wd,
+             const color fc)
   {
    g_on[z]    = on;
    g_name[z]  = nm;
@@ -634,6 +745,7 @@ void SetZone(const int z, const bool on, const string nm, const int sh, const in
    g_clr[z]   = c;
    g_sty[z]   = st;
    g_wid[z]   = wd;
+   g_fill[z]  = fc;
   }
 
 void Refresh()
@@ -649,10 +761,10 @@ void Refresh()
 //--- events ----------------------------------------------------------
 int OnInit()
   {
-   SetZone(0, InpKZ1On, InpKZ1Name, InpKZ1StartH, InpKZ1StartM, InpKZ1EndH, InpKZ1EndM, InpKZ1Color, InpKZ1Style, InpKZ1Width);
-   SetZone(1, InpKZ2On, InpKZ2Name, InpKZ2StartH, InpKZ2StartM, InpKZ2EndH, InpKZ2EndM, InpKZ2Color, InpKZ2Style, InpKZ2Width);
-   SetZone(2, InpKZ3On, InpKZ3Name, InpKZ3StartH, InpKZ3StartM, InpKZ3EndH, InpKZ3EndM, InpKZ3Color, InpKZ3Style, InpKZ3Width);
-   SetZone(3, InpKZ4On, InpKZ4Name, InpKZ4StartH, InpKZ4StartM, InpKZ4EndH, InpKZ4EndM, InpKZ4Color, InpKZ4Style, InpKZ4Width);
+   SetZone(0, InpKZ1On, InpKZ1Name, InpKZ1StartH, InpKZ1StartM, InpKZ1EndH, InpKZ1EndM, InpKZ1Color, InpKZ1Style, InpKZ1Width, InpKZ1Fill);
+   SetZone(1, InpKZ2On, InpKZ2Name, InpKZ2StartH, InpKZ2StartM, InpKZ2EndH, InpKZ2EndM, InpKZ2Color, InpKZ2Style, InpKZ2Width, InpKZ2Fill);
+   SetZone(2, InpKZ3On, InpKZ3Name, InpKZ3StartH, InpKZ3StartM, InpKZ3EndH, InpKZ3EndM, InpKZ3Color, InpKZ3Style, InpKZ3Width, InpKZ3Fill);
+   SetZone(3, InpKZ4On, InpKZ4Name, InpKZ4StartH, InpKZ4StartM, InpKZ4EndH, InpKZ4EndM, InpKZ4Color, InpKZ4Style, InpKZ4Width, InpKZ4Fill);
    g_pfx    = "PPL_" + IntegerToString((long)ChartID() % 100000) + "_";
    g_pfx_pl = g_pfx + "P_";
    g_pfx_kz = g_pfx + "K_";
@@ -667,10 +779,18 @@ void OnDeinit(const int reason)
   {
    EventKillTimer();
    ObjectsDeleteAll(0, g_pfx);
+   g_edgen = 0;
+   ArrayResize(g_edge, 0);
    ChartRedraw();
   }
 
-void OnTimer() { Refresh(); }
+void OnTimer() { Refresh(); EdgeMove(); }
+
+// scroll / zoom / resize: keep the right-edge labels at the edge
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+  {
+   if(id == CHARTEVENT_CHART_CHANGE) EdgeMove();
+  }
 
 int OnCalculate(const int rates_total, const int prev_calculated,
                 const datetime &time[], const double &open[], const double &high[],
@@ -678,6 +798,7 @@ int OnCalculate(const int rates_total, const int prev_calculated,
                 const long &volume[], const int &spread[])
   {
    Refresh();
+   EdgeMove();                                    // a new bar on a shifted chart moves the edge
    return(rates_total);
   }
 //+------------------------------------------------------------------+
