@@ -769,7 +769,8 @@ StyleText PLText(const int i) { return(TS_PL[MathMax(0, MathMin(5, i))]); }
 // An earlier level is drawn from the bar that printed it (InpPLFromExtreme)
 // until the first BROKEN after it took effect - the same pierce-then-no-
 // reclaim judgement as the current levels (LiqJudgeBar); a SWEEP does not
-// end it. Nothing here is read by any engine, logged, or alerted.
+// end it. Labels: "PDL -1" = one day before the current PDL, "-2" two ...
+// Nothing here is read by any engine, logged, or alerted.
 string g_ph_names[];  int g_ph_n = 0;      // objects drawn by the last sync
 
 // Close time of the bar that BROKE `px` at or after `from`; `redge` if none.
@@ -805,13 +806,13 @@ void PLHistAdd(const string nm)
 
 // One earlier level pair: `applied` = start of the day / week / month it was
 // the PD / PW / PM level for, [pfrom, pto) = the period that printed it.
+// `back` = how many periods before the current level: the label reads "PDL -1", "PDL -2" ...
 void PLHistPair(const int i0, const datetime applied, const datetime pfrom, const datetime pto,
-                const bool month, const datetime redge)
+                const int back, const datetime redge)
   {
    double hi = 0.0, lo = 0.0;
    if(!H4PeriodHiLo(pfrom, pto, hi, lo)) return;
-   MqlDateTime d; TimeToStruct(pfrom, d);
-   string tag = month ? StringFormat("%04d.%02d", d.year, d.mon) : StringFormat("%02d.%02d", d.mon, d.day);
+   string tag = "-" + IntegerToString(back);
    for(int s2 = 0; s2 < 2; s2++)
      {
       int i = i0 + s2;
@@ -850,7 +851,7 @@ void OM_SyncPLHistory(const datetime redge)
          a = p;
          p = PrevTradingDay(a);
          if(p <= 0) break;
-         PLHistPair(0, a, p, p + 86400, false, redge);
+         PLHistPair(0, a, p, p + 86400, k, redge);
         }
      }
    //--- weeks
@@ -860,7 +861,7 @@ void OM_SyncPLHistory(const datetime redge)
       for(int k = 1; k < MathMin(InpPWWeeks, 12); k++)
         {
          a -= 7 * 86400;
-         PLHistPair(2, a, a - 7 * 86400, a, false, redge);
+         PLHistPair(2, a, a - 7 * 86400, a, k, redge);
         }
      }
    //--- months
@@ -870,7 +871,7 @@ void OM_SyncPLHistory(const datetime redge)
       for(int k = 1; k < MathMin(InpPMMonths, 6); k++)
         {
          a = PrevMonthStartOf(a);
-         PLHistPair(4, a, PrevMonthStartOf(a), a, true, redge);
+         PLHistPair(4, a, PrevMonthStartOf(a), a, k, redge);
         }
      }
 

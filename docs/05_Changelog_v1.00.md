@@ -2328,7 +2328,7 @@ PD 线     （用户 2026-11-21 追加）InpPLFromExtreme = true：PDH / PDL / P
           PeriodLevel.draw_from 只供画图；扫荡 / 突破判断仍从周期起点（from）算，对象名不变。HMI_LiquidityLevels.mqh：PLExtremeTime、PLPair
 PD 开关    （用户 2026-12-18 追加）InpShowPDH / PDL / PWH / PWL / PMH / PML：每条线单独开关（与 InpShowPD / PW / PM 组开关同时为 true 才画；
           SWEEP / BROKEN 标签同样跟随）。InpPDDays = 3 / InpPWWeeks = 1 / InpPMMonths = 1：每种画几条（含当前；1 = v2.58r4）。
-          更早的线（对象 TT_PLH「PH」，标签如「PDL 12.16」= 12-16 打出的低点）从打出该点的 K 线画到它生效后第一次 BROKEN
+          更早的线（对象 TT_PLH「PH」，标签「PDL -1」「PDL -2」= 当前 PDL 之前 1、2 天的；按用户要求不带日期）从打出该点的 K 线画到它生效后第一次 BROKEN
           （LiqJudgeBar：越过后不在 InpLiqSweepReclaimBars 内收回；SWEEP 不结束）；M5 窗口之前用 H4 收盘越过余量代替。
           只供画图，不进日志、不报警、不被任何引擎读取。HMI_ObjectManager.mqh：PLShown、LiqEventShown、PLHistEnd、PLHistPair、OM_SyncPLHistory
 改动      HMI_ObjectManager.mqh：M5DaysKeepFrom；M5 块与 BPR 区隐藏时删除对象（不是跳过，避免残留，同 InpShowDeadH4POI）；BPR 右端
