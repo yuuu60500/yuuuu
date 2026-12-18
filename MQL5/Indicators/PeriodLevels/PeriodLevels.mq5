@@ -1,17 +1,18 @@
 //+------------------------------------------------------------------+
 //|                                              PeriodLevels.mq5    |
-//|  PDH / PDL / PWH / PWL / PMH / PML                               |
-//|  Previous day / week / month high and low, as lines and labels.  |
+//|  PDH / PDL / PWH / PWL / PMH / PML and session (kill zone) lines |
+//|  Previous day / week / month high / low, and the HIGH / LOW of    |
+//|  up to four server-time sessions (ASIA, LONDON, NY AM, NY PM).    |
 //|                                                                  |
-//|  Taken out of HMI v2.59 (InpShowPD / PW / PM and the v2.59        |
-//|  display options) as a stand-alone indicator. Mark only: it      |
+//|  Taken out of HMI v2.59 (PD / PW / PM and kill zones, with the    |
+//|  v2.59 display options) as a stand-alone indicator. Mark only: it|
 //|  draws lines, nothing else - no buffers, no alerts, no log rows.  |
 //|                                                                  |
 //|  All times are BROKER SERVER TIME (the D1 / W1 / MN1 bars).      |
 //+------------------------------------------------------------------+
 #property copyright "HMI"
-#property version   "1.00"
-#property description "PDH / PDL / PWH / PWL / PMH / PML - previous day / week / month high and low."
+#property version   "1.10"
+#property description "PDH / PDL / PWH / PWL / PMH / PML and kill zone (session) high / low lines."
 #property description "Mark only: lines and labels, no signals."
 #property indicator_chart_window
 #property indicator_buffers 0
@@ -88,11 +89,70 @@ input color           InpPMLColor = clrGoldenrod;
 input ENUM_LINE_STYLE InpPMLStyle = STYLE_DASH;
 input int             InpPMLWidth = 1;
 
+// Kill zone hours are BROKER SERVER TIME; they do not follow DST for you.
+input group "=== Kill zones ==="
+input bool   InpShowKillZones   = true;
+// today (the server day of the newest M5 bar) plus this many earlier trading
+// days (days with M5 bars - weekends do not count); 0 = today only
+input int    InpKZDays          = 0;
+// a finished window's lines run this many M5 bars past its last bar
+// (a window still forming runs one bar past it)
+input int    InpKZExtendBars    = 24;
+input bool   InpKZShowLabel     = true;
+input color  InpKZTextColor     = clrGainsboro;
+input int    InpKZTextSize      = 7;
+
+input group "=== Kill zone 1 ==="
+input bool            InpKZ1On     = true;
+input string          InpKZ1Name   = "ASIA";
+input int             InpKZ1StartH = 2;
+input int             InpKZ1StartM = 0;
+input int             InpKZ1EndH   = 8;
+input int             InpKZ1EndM   = 0;
+input color           InpKZ1Color  = clrKhaki;
+input ENUM_LINE_STYLE InpKZ1Style  = STYLE_DOT;
+input int             InpKZ1Width  = 1;
+
+input group "=== Kill zone 2 ==="
+input bool            InpKZ2On     = true;
+input string          InpKZ2Name   = "LONDON";
+input int             InpKZ2StartH = 9;
+input int             InpKZ2StartM = 0;
+input int             InpKZ2EndH   = 12;
+input int             InpKZ2EndM   = 0;
+input color           InpKZ2Color  = clrSkyBlue;
+input ENUM_LINE_STYLE InpKZ2Style  = STYLE_DOT;
+input int             InpKZ2Width  = 1;
+
+input group "=== Kill zone 3 ==="
+input bool            InpKZ3On     = true;
+input string          InpKZ3Name   = "NY AM";
+input int             InpKZ3StartH = 14;
+input int             InpKZ3StartM = 30;
+input int             InpKZ3EndH   = 17;
+input int             InpKZ3EndM   = 0;
+input color           InpKZ3Color  = clrLightSalmon;
+input ENUM_LINE_STYLE InpKZ3Style  = STYLE_DOT;
+input int             InpKZ3Width  = 1;
+
+input group "=== Kill zone 4 ==="
+input bool            InpKZ4On     = false;
+input string          InpKZ4Name   = "NY PM";
+input int             InpKZ4StartH = 18;
+input int             InpKZ4StartM = 0;
+input int             InpKZ4EndH   = 20;
+input int             InpKZ4EndM   = 0;
+input color           InpKZ4Color  = clrThistle;
+input ENUM_LINE_STYLE InpKZ4Style  = STYLE_DOT;
+input int             InpKZ4Width  = 1;
+
 //--- state -----------------------------------------------------------
 #define PPL_KINDS  6            // 0 PDH 1 PDL 2 PWH 3 PWL 4 PMH 5 PML
 #define PPL_MAXN   40           // levels per kind at most
 
 string   g_pfx    = "";         // object name prefix, unique per chart window instance
+string   g_pfx_pl = "";         // PD / PW / PM objects
+string   g_pfx_kz = "";         // kill zone objects
 datetime g_lastM5 = 0;          // M5 bar the last successful draw was made for
 bool     g_done   = false;
 
@@ -353,7 +413,7 @@ bool Recompute()
    if(!CollectTf(PERIOD_W1,  InpPWWeeks,  2, InpShowPW)) return(false);
    if(!CollectTf(PERIOD_MN1, InpPMMonths, 4, InpShowPM)) return(false);
 
-   ObjectsDeleteAll(0, g_pfx);
+   ObjectsDeleteAll(0, g_pfx_pl);
    if(g_lvn == 0) { ChartRedraw(); return(true); }
 
    datetime oldest = g_lv[0].pfrom;
@@ -378,7 +438,7 @@ bool Recompute()
    for(int j = 0; j < g_lvn; j++)
      {
       int side = (g_lv[j].kind % 2 == 0 ? +1 : -1);
-      string base = g_pfx + KindName(g_lv[j].kind) + "_" + IntegerToString(g_lv[j].back);
+      string base = g_pfx_pl + KindName(g_lv[j].kind) + "_" + IntegerToString(g_lv[j].back);
       DrawLine(base + "_L", t1s[j], t2s[j], g_lv[j].price, g_lv[j].kind);
 
       if(!InpShowLabels) continue;
@@ -398,18 +458,204 @@ bool Recompute()
    return(true);
   }
 
+//=== kill zones (from KillZones 1.00 / HMI v2.59) ====================
+#define KZ_COUNT  4
+#define KZ_MAX    256          // windows kept at most
+
+bool            g_on[KZ_COUNT];
+string          g_name[KZ_COUNT];
+int             g_start[KZ_COUNT];     // minutes from midnight
+int             g_end[KZ_COUNT];
+color           g_clr[KZ_COUNT];
+ENUM_LINE_STYLE g_sty[KZ_COUNT];
+int             g_wid[KZ_COUNT];
+
+
+struct KZWin
+  {
+   int      zone;
+   datetime anchor;            // midnight of the day the window STARTED on
+   datetime t_from;
+   datetime t_to;
+   double   hi;
+   double   lo;
+   bool     complete;          // window fully elapsed: levels are final
+  };
+
+//--- window arithmetic (same as HMI v2.59) ----------------------------
+datetime DayOf(const datetime t) { return((datetime)((long)t / 86400 * 86400)); }
+
+// Is bar time t inside window z? A window may wrap midnight; it then belongs
+// to (is anchored on) the day it STARTED on.
+bool Contains(const int z, const datetime t, datetime &anchor)
+  {
+   int s = g_start[z], e = g_end[z];
+   if(s == e) return(false);
+   int m = (int)(((long)t % 86400) / 60);
+   datetime day = DayOf(t);
+   if(s < e)
+     {
+      if(m < s || m >= e) return(false);
+      anchor = day;
+      return(true);
+     }
+   if(m >= s) { anchor = day;                   return(true); }
+   if(m <  e) { anchor = day - (datetime)86400; return(true); }
+   return(false);
+  }
+
+datetime WindowEnd(const int z, const datetime anchor)
+  {
+   datetime e = anchor + (datetime)((long)g_end[z] * 60);
+   if(g_end[z] <= g_start[z]) e += (datetime)86400;
+   return(e);
+  }
+
+// The day a window is counted under: the day it ENDS on, so a window that
+// wraps midnight belongs to the trading day it runs into.
+datetime WindowDay(const int z, const datetime anchor) { return(DayOf(WindowEnd(z, anchor) - 1)); }
+
+//--- kill zone build -----------------------------------------------------
+bool KZRecompute()
+  {
+   if(!InpShowKillZones) { ObjectsDeleteAll(0, g_pfx_kz); return(true); }
+   int days = MathMax(0, MathMin(InpKZDays, 30));
+   // enough M5 bars for the days asked plus weekends and a wrapped window
+   int want = (days + 5) * 288;
+   MqlRates r[];
+   ArraySetAsSeries(r, false);
+   int n = CopyRates(_Symbol, PERIOD_M5, 0, want, r);
+   if(n < 2) return(false);
+   n--;                                            // drop the forming bar
+
+   datetime newest = r[n - 1].time;
+   // oldest day drawn: the newest bar's day, then back `days` more days with bars
+   datetime first = DayOf(newest);
+   int left = days;
+   for(int i = n - 2; i >= 0 && left > 0; i--)
+     {
+      datetime d = DayOf(r[i].time);
+      if(d < first) { first = d; left--; }
+     }
+   datetime oldest = first - (datetime)86400;      // a wrapped window may start the day before
+
+   KZWin w[];
+   int wn = 0;
+   for(int i = n - 1; i >= 0; i--)
+     {
+      if(r[i].time < oldest) break;
+      for(int z = 0; z < KZ_COUNT; z++)
+        {
+         if(!g_on[z]) continue;
+         datetime anc = 0;
+         if(!Contains(z, r[i].time, anc)) continue;
+         if(WindowDay(z, anc) < first) continue;   // whole windows of the drawn days only
+         int k = -1;
+         for(int j = 0; j < wn; j++)
+            if(w[j].zone == z && w[j].anchor == anc) { k = j; break; }
+         if(k < 0)
+           {
+            if(wn >= KZ_MAX) continue;
+            ArrayResize(w, wn + 1);
+            w[wn].zone     = z;
+            w[wn].anchor   = anc;
+            w[wn].hi       = r[i].high;
+            w[wn].lo       = r[i].low;
+            w[wn].t_from   = r[i].time;
+            w[wn].t_to     = r[i].time;
+            w[wn].complete = (newest + (datetime)PeriodSeconds(PERIOD_M5) >= WindowEnd(z, anc));
+            wn++;
+           }
+         else
+           {
+            if(r[i].high > w[k].hi)     w[k].hi     = r[i].high;
+            if(r[i].low  < w[k].lo)     w[k].lo     = r[i].low;
+            if(r[i].time < w[k].t_from) w[k].t_from = r[i].time;
+            if(r[i].time > w[k].t_to)   w[k].t_to   = r[i].time;
+           }
+        }
+     }
+
+   ObjectsDeleteAll(0, g_pfx_kz);
+   for(int j = 0; j < wn; j++)
+     {
+      int z = w[j].zone;
+      int ext = (w[j].complete ? MathMax(0, InpKZExtendBars) : 1);
+      datetime t2 = w[j].t_to + (datetime)((long)ext * PeriodSeconds(PERIOD_M5));
+      string base = g_pfx_kz + IntegerToString(z) + "_" + IntegerToString((long)w[j].anchor);
+      KZDrawLine(base + "_H", w[j].t_from, t2, w[j].hi, z);
+      KZDrawLine(base + "_L", w[j].t_from, t2, w[j].lo, z);
+      if(InpKZShowLabel)
+        {
+         KZDrawLabel(base + "_HT", t2, w[j].hi, g_name[z] + " HIGH", true);
+         KZDrawLabel(base + "_LT", t2, w[j].lo, g_name[z] + " LOW",  false);
+        }
+     }
+   ChartRedraw();
+   return(true);
+  }
+
+void KZDrawLine(const string name, const datetime t1, const datetime t2, const double px, const int z)
+  {
+   if(!ObjectCreate(0, name, OBJ_TREND, 0, t1, px, t2, px))
+     {
+      ObjectMove(0, name, 0, t1, px);
+      ObjectMove(0, name, 1, t2, px);
+     }
+   ObjectSetInteger(0, name, OBJPROP_COLOR, g_clr[z]);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, g_sty[z]);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, g_wid[z]);
+   ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, name, OBJPROP_RAY_LEFT, false);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+  }
+
+void KZDrawLabel(const string name, const datetime t, const double px, const string text, const bool above)
+  {
+   if(!ObjectCreate(0, name, OBJ_TEXT, 0, t, px))
+      ObjectMove(0, name, 0, t, px);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetString(0, name, OBJPROP_FONT, InpFontName);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, InpKZTextSize);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, InpKZTextColor);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, above ? ANCHOR_LEFT_LOWER : ANCHOR_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+  }
+
+void SetZone(const int z, const bool on, const string nm, const int sh, const int sm,
+             const int eh, const int em, const color c, const ENUM_LINE_STYLE st, const int wd)
+  {
+   g_on[z]    = on;
+   g_name[z]  = nm;
+   g_start[z] = sh * 60 + sm;
+   g_end[z]   = eh * 60 + em;
+   g_clr[z]   = c;
+   g_sty[z]   = st;
+   g_wid[z]   = wd;
+  }
+
 void Refresh()
   {
    datetime m5t = iTime(_Symbol, PERIOD_M5, 0);
    if(m5t == 0) return;                           // M5 history not ready yet
    if(g_done && m5t == g_lastM5) return;          // nothing new has closed
-   if(Recompute()) { g_done = true; g_lastM5 = m5t; }
+   bool ok = Recompute();
+   if(!KZRecompute()) ok = false;
+   if(ok) { g_done = true; g_lastM5 = m5t; }
   }
 
 //--- events ----------------------------------------------------------
 int OnInit()
   {
-   g_pfx = "PPL_" + IntegerToString((long)ChartID() % 100000) + "_";
+   SetZone(0, InpKZ1On, InpKZ1Name, InpKZ1StartH, InpKZ1StartM, InpKZ1EndH, InpKZ1EndM, InpKZ1Color, InpKZ1Style, InpKZ1Width);
+   SetZone(1, InpKZ2On, InpKZ2Name, InpKZ2StartH, InpKZ2StartM, InpKZ2EndH, InpKZ2EndM, InpKZ2Color, InpKZ2Style, InpKZ2Width);
+   SetZone(2, InpKZ3On, InpKZ3Name, InpKZ3StartH, InpKZ3StartM, InpKZ3EndH, InpKZ3EndM, InpKZ3Color, InpKZ3Style, InpKZ3Width);
+   SetZone(3, InpKZ4On, InpKZ4Name, InpKZ4StartH, InpKZ4StartM, InpKZ4EndH, InpKZ4EndM, InpKZ4Color, InpKZ4Style, InpKZ4Width);
+   g_pfx    = "PPL_" + IntegerToString((long)ChartID() % 100000) + "_";
+   g_pfx_pl = g_pfx + "P_";
+   g_pfx_kz = g_pfx + "K_";
    IndicatorSetString(INDICATOR_SHORTNAME, "PeriodLevels");
    g_done = false;
    g_lastM5 = 0;
