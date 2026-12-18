@@ -90,12 +90,24 @@ input bool   InpShowLevelLines        = true;
 //                         true: v2.58r4 behaviour (to the right edge, past the last bar)
 //   InpPLFromExtreme      true: PDH / PDL / PWH / PWL / PMH / PML lines start at the bar
 //                         that printed the level; false: v2.58r4 (start of the day / week / month)
+//   InpShowPDH .. InpShowPML   one switch per line, inside the InpShowPD / PW / PM group switch
+//   InpPDDays / InpPWWeeks / InpPMMonths   how many levels of each kind are drawn, the
+//                         current one included (1 = v2.58r4); the earlier ones run until broken
 input bool   InpShowDeadM5Blocks      = false;
 input int    InpM5BlockDays           = 2;
 input bool   InpShowDeadBPR           = false;
 input bool   InpBPRHideOnRetouch      = true;
 input bool   InpBPRExtendToEdge       = false;
 input bool   InpPLFromExtreme         = true;
+input bool   InpShowPDH               = true;
+input bool   InpShowPDL               = true;
+input bool   InpShowPWH               = true;
+input bool   InpShowPWL               = true;
+input bool   InpShowPMH               = true;
+input bool   InpShowPML               = true;
+input int    InpPDDays                = 3;
+input int    InpPWWeeks               = 1;
+input int    InpPMMonths              = 1;
 input double InpLabelStackOffsetPips  = 1.5;
 input int    InpMaxCyclesKept         = 20;
 input int    InpObjectHistoryLimit    = 500;

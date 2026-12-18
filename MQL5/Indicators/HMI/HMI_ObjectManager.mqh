@@ -28,6 +28,7 @@
 #define TT_KZ    "KZ"
 #define TT_PL    "PL"     // BRI-09 PD / PW / PM level lines + labels
 #define TT_LQE   "LE"     // BRI-09 SWEEP / BROKEN labels
+#define TT_PLH   "PH"     // v2.59 earlier PD / PW / PM levels (display only)
 #define TT_TPN   "TP"     // v2.58 trend panel: background + label column + value column
 
 string OM_Prefix() { return(HMI_PREFIX + "_" + g_inst + "_"); }
@@ -223,6 +224,7 @@ bool OM_Protected(const string name)
           StringFind(name, "_" + TT_KZ   + "_") >= 0 ||
           StringFind(name, "_" + TT_LIQ  + "_") >= 0 ||
           StringFind(name, "_" + TT_PL   + "_") >= 0 ||
+          StringFind(name, "_" + TT_PLH  + "_") >= 0 ||
           StringFind(name, "_" + TT_LQE  + "_") >= 0);     // v2.46: bounded by MAX_LIQEV; trimming
                                                            // them live but not after a rebuild made
                                                            // the two show different label sets
@@ -740,11 +742,18 @@ void OM_DrawPanel()
 //====================== full sync ===================================
 
 //--- BRI-09 display helpers ------------------------------------------
+// v2.59: the group switch (InpShowPD / PW / PM) AND the line's own switch
 bool PLShown(const int i)
   {
-   if(i <= 1) return(InpShowPD);
-   if(i <= 3) return(InpShowPW);
-   return(InpShowPM);
+   switch(i)
+     {
+      case 0: return(InpShowPD && InpShowPDH);
+      case 1: return(InpShowPD && InpShowPDL);
+      case 2: return(InpShowPW && InpShowPWH);
+      case 3: return(InpShowPW && InpShowPWL);
+      case 4: return(InpShowPM && InpShowPMH);
+     }
+   return(InpShowPM && InpShowPML);
   }
 
 // "?" = resolved before M5 coverage began (v2.45 UNKNOWN): taken, but
@@ -754,11 +763,130 @@ string PLLabel(const int i) { return(PLName(i) + (g_pl[i].lq_state == LQ_UNKNOWN
 StyleZone PLZone(const int i) { return(ZS_PL[MathMax(0, MathMin(5, i))]); }
 StyleText PLText(const int i) { return(TS_PL[MathMax(0, MathMin(5, i))]); }
 
+//--- v2.59 display only: EARLIER PD / PW / PM levels -----------------
+// InpPDDays / InpPWWeeks / InpPMMonths = how many levels of each kind are
+// drawn, the current one included (1 = only the current, as in v2.58r4).
+// An earlier level is drawn from the bar that printed it (InpPLFromExtreme)
+// until the first BROKEN after it took effect - the same pierce-then-no-
+// reclaim judgement as the current levels (LiqJudgeBar); a SWEEP does not
+// end it. Nothing here is read by any engine, logged, or alerted.
+string g_ph_names[];  int g_ph_n = 0;      // objects drawn by the last sync
+
+// Close time of the bar that BROKE `px` at or after `from`; `redge` if none.
+// Before the M5 window the H4 closes stand in (close beyond by the H4 margin).
+datetime PLHistEnd(const int side, const double px, const datetime from, const datetime redge)
+  {
+   datetime m5first = (g_m5_n > 0 ? g_m5[0].time : redge);
+   for(int h = 0; h < g_h4_cursor && h < g_h4_n && from < m5first; h++)
+     {
+      if(g_h4[h].time < from) continue;
+      if(g_h4[h].time >= m5first) break;
+      bool br = (side > 0) ? BreakUp(g_h4[h].close, px, MarginH4Pts(h))
+                           : BreakDown(g_h4[h].close, px, MarginH4Pts(h));
+      if(br) return(CloseTimeOf(g_h4[h].time, PERIOD_H4));
+     }
+   int st = LQ_INTACT, pi = -1;
+   for(int k = 0; k < g_m5_n; k++)
+     {
+      if(g_m5[k].time < from) continue;
+      int r = LiqJudgeBar(side, px, g_m5[k], LiqMarginAt(k), k, st, pi);
+      if(r == LQ_BROKEN) return(CloseTimeOf(g_m5[k].time, PERIOD_M5));
+      if(r == LQ_SWEPT) { st = LQ_INTACT; pi = -1; }
+     }
+   return(redge);
+  }
+
+void PLHistAdd(const string nm)
+  {
+   ArrayResize(g_ph_names, g_ph_n + 1);
+   g_ph_names[g_ph_n] = nm;
+   g_ph_n++;
+  }
+
+// One earlier level pair: `applied` = start of the day / week / month it was
+// the PD / PW / PM level for, [pfrom, pto) = the period that printed it.
+void PLHistPair(const int i0, const datetime applied, const datetime pfrom, const datetime pto,
+                const bool month, const datetime redge)
+  {
+   double hi = 0.0, lo = 0.0;
+   if(!H4PeriodHiLo(pfrom, pto, hi, lo)) return;
+   MqlDateTime d; TimeToStruct(pfrom, d);
+   string tag = month ? StringFormat("%04d.%02d", d.year, d.mon) : StringFormat("%02d.%02d", d.mon, d.day);
+   for(int s2 = 0; s2 < 2; s2++)
+     {
+      int i = i0 + s2;
+      if(!PLShown(i)) continue;
+      int    side = (s2 == 0 ? +1 : -1);
+      double px   = (s2 == 0 ? hi : lo);
+      datetime t1 = (InpPLFromExtreme ? PLExtremeTime(pfrom, pto, side, px, applied) : applied);
+      datetime t2 = PLHistEnd(side, px, applied, redge);
+      string ln = OM_Name(TT_PLH, (long)applied, i * 2);
+      string lb = OM_Name(TT_PLH, (long)applied, i * 2 + 1);
+      OM_Level(ln, t1, t2, px, PLZone(i));
+      OM_Text(lb, t2, px, PLName(i) + " " + tag, PLText(i),
+              side > 0 ? ANCHOR_LEFT_LOWER : ANCHOR_LEFT_UPPER);
+      PLHistAdd(ln);
+      PLHistAdd(lb);
+     }
+  }
+
+void OM_SyncPLHistory(const datetime redge)
+  {
+   string old[];
+   int old_n = g_ph_n;
+   ArrayResize(old, old_n);
+   for(int k = 0; k < old_n; k++) old[k] = g_ph_names[k];
+   g_ph_n = 0;
+   ArrayResize(g_ph_names, 0);
+
+   //--- days: the current PD level is for g_pl_key[0] and printed by the
+   //--- previous trading day; each earlier one steps back a trading day
+   if(g_pl_key[0] > 0)
+     {
+      datetime a = g_pl_key[0];
+      datetime p = PrevTradingDay(a);
+      for(int k = 1; k < MathMin(InpPDDays, 20) && p > 0; k++)
+        {
+         a = p;
+         p = PrevTradingDay(a);
+         if(p <= 0) break;
+         PLHistPair(0, a, p, p + 86400, false, redge);
+        }
+     }
+   //--- weeks
+   if(g_pl_key[1] > 0)
+     {
+      datetime a = g_pl_key[1];
+      for(int k = 1; k < MathMin(InpPWWeeks, 12); k++)
+        {
+         a -= 7 * 86400;
+         PLHistPair(2, a, a - 7 * 86400, a, false, redge);
+        }
+     }
+   //--- months
+   if(g_pl_key[2] > 0)
+     {
+      datetime a = g_pl_key[2];
+      for(int k = 1; k < MathMin(InpPMMonths, 6); k++)
+        {
+         a = PrevMonthStartOf(a);
+         PLHistPair(4, a, PrevMonthStartOf(a), a, true, redge);
+        }
+     }
+
+   //--- drop what the last sync drew and this one did not
+   for(int k = 0; k < old_n; k++)
+     {
+      bool keep = false;
+      for(int j = 0; j < g_ph_n && !keep; j++) if(g_ph_names[j] == old[k]) keep = true;
+      if(!keep) OM_DeleteName(old[k]);
+     }
+  }
+
 bool LiqEventShown(const string name)
   {
-   if(name == "PDH" || name == "PDL") return(InpShowPD);
-   if(name == "PWH" || name == "PWL") return(InpShowPW);
-   if(name == "PMH" || name == "PML") return(InpShowPM);
+   for(int i = 0; i < PL_COUNT; i++)          // v2.59: per-line switches
+      if(name == PLName(i)) return(PLShown(i));
    return(InpShowLiquidity);                 // BSL / SSL
   }
 
@@ -871,6 +999,8 @@ void OM_SyncAll()
       OM_Text(lnm, t2, g_pl[i].price, txt, PLText(i),
               g_pl[i].side > 0 ? ANCHOR_LEFT_LOWER : ANCHOR_LEFT_UPPER);
      }
+
+   OM_SyncPLHistory(redge);               // v2.59: earlier PD / PW / PM levels
 
    //--- BRI-09: SWEEP / BROKEN labels, last InpLiqSweepDays days ------
    long first_uid = (g_liqev_n > 0 ? g_liqev[0].uid : g_liqev_uid + 1);
