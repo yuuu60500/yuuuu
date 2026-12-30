@@ -7,16 +7,19 @@
 //|   1. 请求没有报错，时间不倒序，不越界；                                 |
 //|   2. 每根 M5 都有 Tick，且最高、最低价与 Bid 完全一致；                  |
 //|   3. 连续两次请求逐笔完全相同（两次的请求区间长度不同）。                   |
+//|   4. 有 Tick 而没有 M5、或两边都没有行情的时段，都有正常的解释。           |
 //|  一个月的每一天都通过后，才生成该月的 CSV。                             |
+//|  休市必须有依据：周末，或 InpHolidays 中已确认的日期。请求报错不算休市。      |
 //+------------------------------------------------------------------+
 #property copyright "SMC Quant Research"
-#property version   "1.00"
+#property version   "1.01"
 #property description "历史 Tick 采集（只读行情，不交易）"
 #property script_show_inputs
 
 input string   InpSymbol   = "EURUSD";        // 品种（与市场报价窗口中的名称一致）
 input datetime InpDateFrom = D'2025.12.01';   // 开始日期（包含，服务器时间）
 input datetime InpDateTo   = D'2025.12.31';   // 结束日期（包含，服务器时间）
+input string   InpHolidays = "2025.12.25,2026.01.01"; // 已确认的全天休市日（逗号分隔，依据见说明）
 input int      InpRetries  = 12;              // 每天最多尝试次数
 input int      InpWaitSec  = 5;               // 失败后的等待秒数（逐次加长，最多 6 倍）
 
@@ -26,6 +29,7 @@ input int      InpWaitSec  = 5;               // 失败后的等待秒数（逐�
 #define M5_SEC   300
 #define SLOTS    288
 #define SHOW_BAD 5
+#define GAP_MAX  3                  // 两边都没有行情的 5 分钟段，一天最多容许几段。依据: 已核对的年度 M5 中交易日最多缺 3 根
 
 //--- 一天的核验统计
 struct DayCheck
@@ -34,12 +38,16 @@ struct DayCheck
    int               empty;         // 有 M5 但没有 Tick
    int               hl_diff;       // 高低点与 Tick 不一致
    int               oc_diff;       // 开收盘与首末 Tick 不一致，仅供参考
-   int               no_bar;        // 有 Tick 但没有 M5，仅供参考
+   int               no_bar;        // 有正常报价但没有 M5，无法解释
+   int               ask_only;      // 没有 M5，但该段只有 Ask 变动（M5 按 Bid 生成）
+   int               odd_only;      // 没有 M5，但该段只有异常报价（零价或 ask < bid）
+   int               gap;           // M5 和 Tick 都没有，而同一星期几的其他日子通常有
    int               same_ms;       // 与上一笔同一毫秒
    int               zero;          // 有一侧价格为 0
    int               crossed;       // ask < bid
    long              tick_volume;   // M5 tick_volume 合计，仅供参考
    string            bad;           // 前几根有问题的 M5
+   string            gaps;          // 前几个 no_bar 和 gap 的时间
   };
 
 MqlRates g_bars[];                  // 整个区间前后各多 10 天的 M5
@@ -91,6 +99,11 @@ string ClockMs(const long msc)      // 14:35:01.120
   {
    int x = (int)(msc % ((long)DAY_SEC * 1000));
    return(StringFormat("%02d:%02d:%02d.%03d", x / 3600000, x / 60000 % 60, x / 1000 % 60, x % 1000));
+  }
+
+string MonthFile(const datetime from, const datetime end)      // 不含扩展名
+  {
+   return(g_dir + "\\" + Ym(from) + "\\" + InpSymbol + "_ticks_" + Ymd(from) + "_" + Ymd((datetime)(end - DAY_SEC)));
   }
 
 string DayFile(const datetime day, const string ext) { return(g_dir + "\\work\\" + Ymd(day) + ext); }
@@ -161,6 +174,68 @@ int FirstBar(const datetime t)      // 第一根开盘时间 >= t 的 M5
 
 int BarsBetween(const datetime from, const datetime end) { return(FirstBar(end) - FirstBar(from)); }
 
+//--- 其他日期（同一星期几）在该时刻通常也没有 M5 = 固定休市时段。没有可比的日期时返回 false
+bool UsualBreak(const datetime t)
+  {
+   int days = 0, have = 0;
+   datetime first = DayStart(g_bars[0].time), last = g_bars[ArraySize(g_bars) - 1].time;
+   for(datetime x = (datetime)(t - ((long)t - (long)first) / (7 * DAY_SEC) * (7 * DAY_SEC)); x <= last; x = (datetime)(x + 7 * DAY_SEC))
+     {
+      if(x == t || BarsBetween(DayStart(x), (datetime)(DayStart(x) + DAY_SEC)) == 0)
+         continue;
+      days++;
+      have += BarsBetween(x, (datetime)(x + M5_SEC));
+     }
+   return(days > 0 && 2 * have <= days);
+  }
+
+//--- 全天没有 M5 也没有 Tick 时，休市的依据；没有依据返回空
+string ClosedReason(const datetime day)
+  {
+   string list = InpHolidays;
+   StringReplace(list, " ", "");
+   if(StringFind("," + list + ",", "," + TimeToString(day, TIME_DATE) + ",") >= 0)
+      return("已确认的休市记录");
+   MqlDateTime d;
+   TimeToStruct(day, d);
+   if(d.day_of_week != 0 && d.day_of_week != 6)
+      return("");
+   int n = ArraySize(g_bars);
+   for(int i = 0; i < n; i++)                                   // 该品种周末也交易时，周末不能当作休市依据
+     {
+      MqlDateTime b;
+      TimeToStruct(g_bars[i].time, b);
+      if(b.day_of_week == d.day_of_week)
+         return("");
+     }
+   return("周末");
+  }
+
+//+------------------------------------------------------------------+
+//| [a, b) 请求报错且 M5 也没有行情时，改为请求"前一根 M5 至后一根 M5"。       |
+//| 该请求成功、两侧都有报价、中间没有，才能确定 [a, b) 没有报价               |
+//+------------------------------------------------------------------+
+bool ProvenEmpty(const datetime a, const datetime b)
+  {
+   int before = FirstBar(a) - 1, after = FirstBar(b);
+   if(before < 0 || after >= ArraySize(g_bars))
+      return(false);
+   MqlTick t[];
+   ResetLastError();
+   int n = CopyTicksRange(InpSymbol, t, COPY_TICKS_ALL, (ulong)((long)g_bars[before].time * 1000), (ulong)(((long)g_bars[after].time + M5_SEC) * 1000 - 1));
+   if(GetLastError() != 0 || n <= 0)
+      return(false);
+   int left = 0, right = 0;
+   for(int i = 0; i < n; i++)
+     {
+      if(t[i].time_msc < (long)a * 1000)
+         left++;
+      if(t[i].time_msc >= (long)b * 1000)
+         right++;
+     }
+   return(left > 0 && right > 0 && left + right == n);
+  }
+
 //+------------------------------------------------------------------+
 //| 下载一天。hours = 每次请求覆盖的小时数。失败时 why 写明原因               |
 //+------------------------------------------------------------------+
@@ -181,11 +256,18 @@ bool FetchDay(const datetime day, const int hours, MqlTick &out[], string &why)
       ResetLastError();
       int n = CopyTicksRange(InpSymbol, part, COPY_TICKS_ALL, (ulong)from, (ulong)to);
       int err = GetLastError();
-      if(n <= 0 && BarsBetween(a, b) == 0)                      // M5 也没有行情: 休市
-         continue;
-      if(n <= 0 || err != 0)                                    // 超时时会返回一部分数据，同样不能用
+      if(err != 0 || n < 0)                                     // 请求失败。超时时可能返回一部分数据，同样不能用
         {
-         why = span + ": 返回 " + IntegerToString(n) + " 笔，错误 " + IntegerToString(err);
+         if(n <= 0 && BarsBetween(a, b) == 0 && ProvenEmpty(a, b))
+            continue;
+         why = "请求失败 | " + span + ": 返回 " + IntegerToString(n) + " 笔，错误 " + IntegerToString(err);
+         return(false);
+        }
+      if(n == 0)                                                // 请求成功，没有报价
+        {
+         if(BarsBetween(a, b) == 0)
+            continue;                                           // M5 也没有，是否正常由 CheckDay 和 ClosedReason 判断
+         why = "历史缺失 | " + span + ": 有 M5 但没有 Tick";
          return(false);
         }
       for(int i = 0; i < n; i++)
@@ -221,31 +303,38 @@ bool SameTicks(const MqlTick &a[], const MqlTick &b[])
 //+------------------------------------------------------------------+
 void CheckDay(const datetime day, const MqlTick &t[], DayCheck &c)
   {
-   c.bars = 0; c.empty = 0; c.hl_diff = 0; c.oc_diff = 0; c.no_bar = 0;
+   c.bars = 0; c.empty = 0; c.hl_diff = 0; c.oc_diff = 0; c.no_bar = 0; c.ask_only = 0; c.odd_only = 0; c.gap = 0; c.gaps = "";
    c.same_ms = 0; c.zero = 0; c.crossed = 0; c.tick_volume = 0; c.bad = "";
-   int hi[], lo[], first[], last[];                             // 每 5 分钟一格，单位 point；hi = 0 表示没有 Tick
+   int hi[], lo[], first[], last[];                             // 每 5 分钟一格，单位 point；hi = 0 表示没有正常报价
+   int odd[], moved[];                                          // 每格的异常报价数；Bid 有变动的报价数
+   ArrayResize(odd, SLOTS); ArrayResize(moved, SLOTS);
    ArrayResize(hi, SLOTS); ArrayResize(lo, SLOTS); ArrayResize(first, SLOTS); ArrayResize(last, SLOTS);
    for(int s = 0; s < SLOTS; s++)
      {
-      hi[s] = 0; lo[s] = 0; first[s] = 0; last[s] = 0;
+      hi[s] = 0; lo[s] = 0; first[s] = 0; last[s] = 0; odd[s] = 0; moved[s] = 0;
      }
-   int n = ArraySize(t);
+   int n = ArraySize(t), prev_bid = 0;
    for(int i = 0; i < n; i++)
      {
+      int s = (int)((t[i].time_msc / 1000 - (long)day) / M5_SEC);
       if(i > 0 && t[i].time_msc == t[i - 1].time_msc)
          c.same_ms++;
       if(t[i].bid <= 0.0 || t[i].ask <= 0.0)
         {
          c.zero++;
+         odd[s]++;
          continue;
         }
       if(t[i].ask < t[i].bid)
         {
          c.crossed++;
+         odd[s]++;
          continue;
         }
-      int s = (int)((t[i].time_msc / 1000 - (long)day) / M5_SEC);
       int p = (int)MathRound(t[i].bid / g_point);
+      if((t[i].flags & TICK_FLAG_BID) != 0 || p != prev_bid)
+         moved[s]++;
+      prev_bid = p;
       if(hi[s] == 0)
         {
          hi[s] = p; lo[s] = p; first[s] = p;
@@ -273,9 +362,39 @@ void CheckDay(const datetime day, const MqlTick &t[], DayCheck &c)
                   (none ? " 没有 Tick]" : " Tick " + IntegerToString(hi[s]) + "/" + IntegerToString(lo[s]) + "]");
       hi[s] = -1;                                               // 已核对
      }
+   if(c.bars == 0)                                              // 全天没有 M5，由 Unexplained 处理
+      return;
    for(int s = 0; s < SLOTS; s++)
-      if(hi[s] > 0)
-         c.no_bar++;
+     {
+      if(hi[s] < 0)
+         continue;
+      datetime at = (datetime)(day + s * M5_SEC);
+      if(hi[s] > 0 && moved[s] == 0)
+         c.ask_only++;
+      else
+         if(hi[s] == 0 && odd[s] > 0)
+            c.odd_only++;
+         else
+            if(hi[s] > 0 || !UsualBreak(at))
+              {
+               if(hi[s] > 0)
+                  c.no_bar++;
+               else
+                  c.gap++;
+               if(c.no_bar + c.gap <= SHOW_BAD)
+                  c.gaps += " [" + TimeToString(at) + (hi[s] > 0 ? " 有 Tick 没有 M5]" : " 两边都没有]");
+              }
+     }
+  }
+
+//--- 数据稳定、与已有 M5 相符，但仍有无法解释的时段。返回原因；空 = 没有
+string Unexplained(const DayCheck &c, const int ticks)
+  {
+   if(c.bars == 0)
+      return("有 " + IntegerToString(ticks) + " 笔 Tick，但全天没有 M5");
+   if(c.no_bar > 0 || c.gap > GAP_MAX)
+      return("有正常报价但没有 M5 的 " + IntegerToString(c.no_bar) + " 段，两边都没有行情的 " + IntegerToString(c.gap) + " 段（每段 5 分钟）" + c.gaps);
+   return("");
   }
 
 //+------------------------------------------------------------------+
@@ -332,11 +451,26 @@ void ToCsv(const datetime day, const MqlTick &t[], uchar &buf[])
    ArrayResize(buf, pos);
   }
 
+//--- 当天 M5 的内容指纹
+string BarsHash(const datetime day)
+  {
+   uchar buf[];
+   int pos = 0, end = FirstBar((datetime)(day + DAY_SEC));
+   for(int k = FirstBar(day); k < end; k++)
+      Append(buf, pos, IntegerToString((long)g_bars[k].time) + "," + DoubleToString(g_bars[k].open, g_digits) + "," + DoubleToString(g_bars[k].high, g_digits) + "," +
+             DoubleToString(g_bars[k].low, g_digits) + "," + DoubleToString(g_bars[k].close, g_digits) + "," + IntegerToString(g_bars[k].tick_volume) + "\n");
+   if(pos == 0)
+      return("");
+   ArrayResize(buf, pos);
+   return(Sha256(buf));
+  }
+
 //--- .day = 数据；.ok = 完成标记，最后写入。没有 .ok 或内容不符就重新下载
 bool SaveDay(const datetime day, const MqlTick &t[], string &line, string &why)
   {
    uchar buf[], back[];
    ToCsv(day, t, buf);
+   FileDelete(DayFile(day, ".ok"));                             // 旧标记先作废，再覆盖数据
    int h = FileOpen(DayFile(day, ".day"), FILE_WRITE | FILE_BIN);
    if(h == INVALID_HANDLE)
      {
@@ -345,8 +479,8 @@ bool SaveDay(const datetime day, const MqlTick &t[], string &line, string &why)
      }
    FileWriteArray(h, buf, 0, ArraySize(buf));
    FileClose(h);
-   string sha = Sha256(buf);
-   if(StringLen(sha) != 64 || !ReadBytes(DayFile(day, ".day"), back) || Sha256(back) != sha)
+   string sha = Sha256(buf), m5 = BarsHash(day);
+   if(StringLen(sha) != 64 || StringLen(m5) != 64 || !ReadBytes(DayFile(day, ".day"), back) || Sha256(back) != sha)
      {
       why = "写入后回读不一致（检查磁盘空间）";
       return(false);
@@ -358,7 +492,7 @@ bool SaveDay(const datetime day, const MqlTick &t[], string &line, string &why)
       why = "无法写入完成标记，错误 " + IntegerToString(GetLastError());
       return(false);
      }
-   FileWriteString(h, g_id + "\r\n" + sha + "\r\n" + IntegerToString(ArraySize(t)) + "\r\n" + line + "\r\n");
+   FileWriteString(h, g_id + "\r\n" + sha + "\r\n" + m5 + "\r\n" + IntegerToString(ArraySize(t)) + "\r\n" + line + "\r\n");
    FileClose(h);
    if(!FileMove(DayFile(day, ".tmp"), 0, DayFile(day, ".ok"), FILE_REWRITE))
      {
@@ -368,7 +502,7 @@ bool SaveDay(const datetime day, const MqlTick &t[], string &line, string &why)
    return(true);
   }
 
-//--- 读取已完成的一天。来源、内容与标记都相符才返回 true
+//--- 读取已完成的一天。来源、内容、当天的 M5 都与保存时相同才返回 true
 bool LoadDay(const datetime day, uchar &data[], int &ticks, string &line)
   {
    if(!FileIsExist(DayFile(day, ".ok")))
@@ -376,15 +510,20 @@ bool LoadDay(const datetime day, uchar &data[], int &ticks, string &line)
    int h = FileOpen(DayFile(day, ".ok"), FILE_READ | FILE_TXT | FILE_ANSI, '\t', CP_UTF8);
    if(h == INVALID_HANDLE)
       return(false);
-   string id = FileReadString(h), sha = FileReadString(h);
+   string id = FileReadString(h), sha = FileReadString(h), m5 = FileReadString(h);
    ticks = (int)StringToInteger(FileReadString(h));
    line = FileReadString(h);
    FileClose(h);
+   if(id == g_id && m5 != BarsHash(day))
+     {
+      Say("注意: " + DayName(day) + " 的 M5 与保存时不同，重新采集并核验");
+      return(false);
+     }
    return(id == g_id && ticks > 0 && ReadBytes(DayFile(day, ".day"), data) && Sha256(data) == sha);
   }
 
 //+------------------------------------------------------------------+
-//| 采集一天。返回 1 = 有数据，0 = 休市，-1 = 失败                         |
+//| 采集一天。返回 1 = 有数据，0 = 休市，-1 = 失败，-2 = 待核验               |
 //+------------------------------------------------------------------+
 int CollectDay(const datetime day)
   {
@@ -396,7 +535,6 @@ int CollectDay(const datetime day)
       Say(line + "（已完成，跳过）");
       return(1);
      }
-   FileDelete(DayFile(day, ".ok"));
    MqlTick cur[], prev[];
    bool have = false;                                           // prev 已通过全部核验，等待第二次确认
    for(int k = 0; k < MathMax(InpRetries, 3) && !IsStopped(); k++)
@@ -411,7 +549,13 @@ int CollectDay(const datetime day)
       bool ok = FetchDay(day, hours, cur, why);
       if(ok && ArraySize(cur) == 0)
         {
-         Say(DayName(day) + " 休市（没有 M5，也没有 Tick）");
+         string reason = ClosedReason(day);
+         if(reason == "")
+           {
+            Say(DayName(day) + " 待核验 | 全天没有 M5 也没有 Tick，不是周末，也不在已确认的休市记录中");
+            return(-2);
+           }
+         Say(DayName(day) + " 休市（没有 M5，也没有 Tick；依据: " + reason + "）");
          return(0);
         }
       if(ok)
@@ -428,9 +572,16 @@ int CollectDay(const datetime day)
             if(have && SameTicks(prev, cur))
               {
                int n = ArraySize(cur);
+               why = Unexplained(c, n);
+               if(why != "")
+                 {
+                  Say(DayName(day) + " 待核验 | " + why);
+                  return(-2);
+                 }
                line = DayName(day) + " 成功 | " + IntegerToString(n) + " 笔 | " + ClockMs(cur[0].time_msc) + " -> " + ClockMs(cur[n - 1].time_msc) +
                       " | M5 " + IntegerToString(c.bars) + " 根，缺 Tick 0，高低点不一致 0，开收盘不一致 " + IntegerToString(c.oc_diff) +
-                      " | 无 M5 的 5 分钟 " + IntegerToString(c.no_bar) + " | 同毫秒 " + IntegerToString(c.same_ms) + " | 零价 " + IntegerToString(c.zero) +
+                      " | 没有 M5 的 5 分钟段: 仅 Ask 变动 " + IntegerToString(c.ask_only) + " 段，仅异常报价 " + IntegerToString(c.odd_only) +
+                      " 段，两边都没有 " + IntegerToString(c.gap) + " 段" + c.gaps + " | 同毫秒 " + IntegerToString(c.same_ms) + " | 零价 " + IntegerToString(c.zero) +
                       " | ask<bid " + IntegerToString(c.crossed) + " | M5 tick_volume " + IntegerToString(c.tick_volume) + " | 请求 " + IntegerToString(k + 1) + " 次";
                if(SaveDay(day, cur, line, why))
                  {
@@ -461,7 +612,7 @@ int CollectDay(const datetime day)
 //+------------------------------------------------------------------+
 bool WriteMonth(const datetime from, const datetime end, const int &state[], const int offset)
   {
-   string base = g_dir + "\\" + Ym(from) + "\\" + InpSymbol + "_ticks_" + Ymd(from) + "_" + Ymd((datetime)(end - DAY_SEC));
+   string base = MonthFile(from, end);
    uchar buf[];
    int pos = 0, total = 0, days = 0;
    Append(buf, pos, HEADER);
@@ -510,9 +661,9 @@ bool Collect(const datetime from, const datetime end)
       return(false);
      }
    int count = (int)(((long)end - (long)from) / DAY_SEC), bad = 0;
-   int state[];                                                 // 每天: 1 有数据，0 休市，-1 失败
+   int state[];                                                 // 每天: 1 有数据，0 休市，-1 失败，-2 待核验
    ArrayResize(state, count);
-   int month = 0, month_bad = 0;                                // 当前月份的起始下标与失败天数
+   int month = 0, month_bad = 0;                                // 当前月份的起始下标与未通过的天数
    for(int i = 0; i < count && !IsStopped(); i++)
      {
       datetime day = (datetime)(from + (long)i * DAY_SEC), next = (datetime)(day + DAY_SEC);
@@ -524,13 +675,19 @@ bool Collect(const datetime from, const datetime end)
       bool any = false;
       for(int k = month; k <= i; k++)
          any = any || state[k] > 0;
+      datetime month_from = (datetime)(from + (long)month * DAY_SEC);
       if(month_bad > 0)
-         Say(Ym(day) + " 未生成 CSV | " + IntegerToString(month_bad) + " 天失败。重新运行脚本只会补这些天");
+        {
+         Say(Ym(day) + " 未生成 CSV | " + IntegerToString(month_bad) + " 天失败或待核验。重新运行脚本只会处理这些天");
+         string old = MonthFile(month_from, next);
+         if(FileIsExist(old + ".csv"))                          // 以前生成的文件已不能代表当前核验结果
+            Say(FileMove(old + ".csv", 0, old + ".old", FILE_REWRITE) ? "以前生成的 CSV 已改名为 .old" : "以前生成的 CSV 无法改名，请不要使用: " + old + ".csv");
+        }
       else
          if(!any)
             Say(Ym(day) + " 未生成 CSV | 所选日期全部休市");
          else
-            month_bad += WriteMonth((datetime)(from + (long)month * DAY_SEC), next, state, month) ? 0 : 1;
+            month_bad += WriteMonth(month_from, next, state, month) ? 0 : 1;
       bad += month_bad;
       month = i + 1;
       month_bad = 0;
@@ -550,7 +707,7 @@ void OnStart()
       Alert("同一品种的采集脚本已在运行，或 MQL5\\Files 无法写入。RESULT: FAILED");
       return;
      }
-   Say("SMC_TickCollector 1.00 | " + InpSymbol + " | " + DayName(from) + " 至 " + DayName((datetime)(end - DAY_SEC)) + "（两端包含，服务器时间）");
+   Say("SMC_TickCollector 1.01 | " + InpSymbol + " | " + DayName(from) + " 至 " + DayName((datetime)(end - DAY_SEC)) + "（两端包含，服务器时间）");
    bool ok = false;
    ResetLastError();
    if(from >= end)
@@ -571,7 +728,7 @@ void OnStart()
                  {
                   g_digits = (int)SymbolInfoInteger(InpSymbol, SYMBOL_DIGITS);
                   g_point = SymbolInfoDouble(InpSymbol, SYMBOL_POINT);
-                  g_id = "1|" + AccountInfoString(ACCOUNT_SERVER) + "|" + InpSymbol + "|" + IntegerToString(g_digits);
+                  g_id = "2|" + AccountInfoString(ACCOUNT_SERVER) + "|" + InpSymbol + "|" + IntegerToString(g_digits);
                   Say("服务器 " + AccountInfoString(ACCOUNT_SERVER) + " | 小数位 " + IntegerToString(g_digits) + " | 终端 build " + IntegerToString(TerminalInfoInteger(TERMINAL_BUILD)));
                   ok = Collect(from, end);
                  }

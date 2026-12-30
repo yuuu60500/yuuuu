@@ -48,7 +48,7 @@ struct MqlTick { datetime time; double bid, ask, last; mql_ulong volume; mql_lon
 struct MqlRates { datetime time; double open, high, low, close; mql_long tick_volume; int spread; mql_long real_volume; };
 struct MqlDateTime { int year, mon, day, hour, min, sec, day_of_week, day_of_year; };
 
-enum { COPY_TICKS_ALL = -1 };
+enum { COPY_TICKS_ALL = -1, TICK_FLAG_BID = 2 };
 enum { FILE_READ = 1, FILE_WRITE = 2, FILE_BIN = 4, FILE_TXT = 16, FILE_ANSI = 32, FILE_REWRITE = 512 };
 enum { SYMBOL_DIGITS, SYMBOL_CHART_MODE, SYMBOL_CHART_MODE_BID = 0, SYMBOL_POINT, PERIOD_M5 = 5, SERIES_SYNCHRONIZED, TERMINAL_CONNECTED, TERMINAL_BUILD, TERMINAL_DATA_PATH, ACCOUNT_SERVER, CP_UTF8 = 65001, CRYPT_HASH_SHA256 };
 enum { ERR_MARKET_UNKNOWN_SYMBOL = 4301, ERR_HISTORY_NOT_FOUND = 4401, ERR_HISTORY_TIMEOUT = 4403 };
@@ -94,6 +94,7 @@ inline string IntegerToString(mql_long n) { return std::to_string(n); }
 inline string DoubleToString(double x, int d) { return StringFormat("%.*f", d, x); }
 inline int StringLen(const string &s) { return (int)s.size(); }
 inline ushort StringGetCharacter(const string &s, int i) { return (uchar)s[i]; }
+inline int StringFind(const string &s, const string &a, int from = 0) { size_t p = s.find(a, from); return p == string::npos ? -1 : (int)p; }
 inline int StringReplace(string &s, const string &a, const string &b) { int n = 0; for (size_t p = 0; (p = s.find(a, p)) != string::npos; p += b.size(), n++) s.replace(p, a.size(), b); return n; }
 inline double MathRound(double x) { return std::round(x); }
 template <class T> T MathMax(T a, T b) { return a > b ? a : b; }
@@ -137,6 +138,7 @@ inline int CopyTicksRange(const string &, Arr<MqlTick> &out, int flags, mql_ulon
   for (auto &t : w.ticks) if ((mql_ulong)t.time_msc >= a && (mql_ulong)t.time_msc <= b) out.v.push_back(t);
   for (auto &f : w.faults) {
     if (f.times == 0 || (mql_long)a > f.to || (mql_long)b < f.from || (mql_long)(b - a + 1) < f.min_span) continue;
+    if (f.kind == "empty" && !out.v.empty()) continue;                                          // error only when the range holds no quote at all
     if (f.times > 0) f.times--;
     size_t n = out.v.size();
     if (f.kind == "tail") out.v.resize((size_t)(n * f.keep));                                  // truncated at the end
